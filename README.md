@@ -72,6 +72,7 @@ panel:
 | Item grid | `http://127.0.0.1:8013/p/items` |
 | Activity feed | `http://127.0.0.1:8013/p/activity` |
 | Remaining in the area | `http://127.0.0.1:8013/p/remaining` |
+| Your partner's world (multiworld) | `http://127.0.0.1:8013/p/partner` |
 
 Add `?chroma=none` for a transparent background. The main page has a menu that
 builds these URLs for you with your options already in them, and a **Hide
@@ -102,6 +103,8 @@ anyway. `?spoiler=full` reveals what is in the checks you have not done.
 | ✅ Addresses read from the ROM's own code | `gSharedCustomSave` and the other game's save buffer are found in the payload's code, so a build that moves them needs no update; measured over 42 seeds, six builds |
 | ✅ OBS overlay, one URL per panel | transparent background, a standalone panel each |
 | ⚠️ Multiworld | tracks your own world; see below |
+| ✅ Traps sent and received | counted per partner from OoTMM's multiplayer client log (v33); without it, the ones you sent and found |
+| ✅ Your partner's world | v33 with OoTMM's multiplayer client: their checks by region, what they found, and what they sent you in your feed; checked against a recorded session, not yet live |
 | ✅ Project64-EM and BizHawk | P64-EM over its Lua socket, BizHawk over shared memory; both tested live |
 | ✅ Project64 read directly, no script | new: the tracker finds the game's memory inside the emulator's process and reads it there; `tracker.lua` stays as the fallback. Tested live |
 | ❓ Other emulators (RetroArch, Ares) | not tried yet |
@@ -132,10 +135,25 @@ From the first real session:
   and the tracker used to take itself for world 1 — so on any world but the
   first the tags came out inverted, your own items marked as somebody else's
   and your partner's arriving unmarked.
-- **It cannot see your partner's world.** It reads your machine's memory, and
-  their progress is not in it.
+- **It sees your partner's world through OoTMM's multiplayer client** (v33).
+  The client keeps the whole session's log on disk, every item each player
+  picks up, their own included, with the check it came out of; the tracker
+  reads it (never writes it) and shows what your partner has done, region by
+  region, and the last things they found (`/p/partner`). Every world of a seed
+  has the same checks, so the totals are your seed's. Without that client it
+  cannot: it reads your machine's memory, and their progress is not in it.
+- **What a partner sends you shows in the feed**, with who sent it and the
+  check of theirs it came out of. Only what arrives while the tracker is open,
+  like the rest of the feed.
 - **It marks the spots holding someone else's item** with a `world N` tag,
   wherever the ROM records it. No tag means "yours".
+- **Traps sent and received.** The summary counts the traps you sent and the
+  ones your partners sent you, each with who it was (hover the figure). On
+  v33 with OoTMM's own multiplayer client that comes from the session log the
+  client keeps on disk, which the tracker only reads; the ROM finds which
+  session is yours by itself. Without that log it can still count the ones
+  you sent, from your own checks, but not the ones you received. In single
+  player it counts the traps you found.
 - **Souls are listed by group.** Your ROM cannot name a soul of yours that
   the generator put in a partner's world, so on a multiworld ROM every soul
   of a shuffled kind gets a chip and the panel title says so; in single

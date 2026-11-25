@@ -46,6 +46,7 @@ import urllib.parse
 import uuid
 import webbrowser
 
+import multilog
 import paths
 from payload import MM_BASE_DELTA
 # Both of these live in placement.py so that vetting a spoiler here and
@@ -89,6 +90,11 @@ CUSTOM_RESCAN_SECONDS = 10.0
 # by is a property of the seed (a seed with little shuffled sits at 0.36 with
 # nothing wrong) and cannot tell one seed from another of the same version.
 ROM_CHECK_SECONDS = 10.0
+
+# How often to look at the multiplayer client's log (multilog.py) for traps
+# that crossed worlds. A directory listing and one stat; the file is only read
+# again when it grew.
+MULTILOG_SECONDS = 3.0
 
 # How many locations the ROM's placement table has to resolve before "the ROM
 # did not place it" is taken to mean "this spot is not a check in this seed".
@@ -206,6 +212,14 @@ DONE_JUMP_MAX = 20
 # undone, so nothing real is ever lost to this.
 FEED_RETRACT_SECONDS = 5.0
 
+
+def feed_holds(f, done, now):
+    """Whether a feed entry stays: see FEED_RETRACT_SECONDS. An item a partner
+    sent (`from`) came out of a check in THEIR world, which is never in this
+    world's `done`; the log it was read from is not a transient poll."""
+    return bool(f.get("from")) or (f["game"], f["check"]) in done or now - f["t"] > FEED_RETRACT_SECONDS
+
+
 # How many scene checks have to be done before "and not one xflag" counts as
 # evidence that the custom save base is wrong. Low, because the two kinds of
 # check are spread all over the game and doing several of one and none at all
@@ -216,7 +230,8 @@ SCENE_CHECKS_SUSPICIOUS = 3
 # Each panel is also served on its own at /p/<name>, so the streamer captures
 # only the ones they want to show, wherever they want them. The names have to
 # match the data-panel attributes in overlay.html.
-PANELS = ["summary", "regions", "items", "activity", "remaining", "entrances", "hints", "souls", "notes"]
+PANELS = ["summary", "regions", "items", "activity", "remaining", "entrances", "hints", "souls", "notes",
+          "partner"]
 
 # The hint ladder: what a hint about an item gives away at each level.
 HINT_LEVELS = {1: "game", 2: "region", 3: "check"}
@@ -768,6 +783,16 @@ class Tracker:
         # none. Null means nothing could say, and then the first world was
         # assumed -- which is what the tracker always did, silently.
         self.world = table.get("world")
+        # The multiplayer client's log of this seed's session (multilog.py),
+        # which is where the traps a partner sent are written down, and what
+        # the partners have picked up. Built by check_multilog once there is
+        # a session to look for; `_multilog_off` once it is known there will
+        # be nothing to read (no ROM to match). `_log_seen`: how many entries
+        # log_news has gone through, None until the first read.
+        self.multilog = None
+        self._multilog_at = 0.0
+        self._multilog_off = False
+        self._log_seen = None
         # Whether the ROM's placement table was read for this checks.json. When
         # it was, a row without an item is a spot the generator did not make a
         # location in this seed -- see is_active().
@@ -913,6 +938,15 @@ class Tracker:
             # what makes the number above worth showing. A single-player seed
             # is world 1 and saying so would be noise.
             "multiworld": bool(self.worlds),
+            # Traps. `rom`: the ones this world's done checks held, yours and
+            # those sent off (traps_from_rom), any kind of seed. `log`: what
+            # the multiplayer client wrote down for the session, the only
+            # place the ones a partner sent you appear (check_multilog);
+            # null outside a v33 multiworld played through that client.
+            "traps": {"rom": None, "log": None},
+            # The other worlds of a multiworld, from the same log: what each
+            # has done and found (log_news). Empty without the log.
+            "partners": [],
             # The ROM the emulator has open right now, and whether it is the
             # one the tables were built from. Read from Project64's own config
             # every ROM_CHECK_SECONDS; null when there is no emulator to ask.
@@ -1157,6 +1191,24 @@ class Tracker:
         # new Tracker, so that is a new session too.
         self.active_keys = frozenset(
             (c["game"], c["name"]) for c in self.table["checks"] if self.is_active(c))
+        # The spots of this world holding a trap, and for whom: what
+        # traps_from_rom counts once they are done. Keyed like `done`.
+        self.trap_spots = {}
+        for key in self.active_keys:
+            kind = multilog.trap_kind(items.get(key))
+            if kind:
+                self.trap_spots[key] = (kind, self.worlds.get(key))
+        # Each row by the key the game's override table gives its spot, which
+        # is how the multiplayer log names a check (multilog.spot). One row a
+        # key in the v33 tables, 6,242 of 6,242; should two ever share one,
+        # the row this seed has wins.
+        self.spot_rows = {}
+        for c in self.table["checks"]:
+            if c.get("ovkey") is None:
+                continue
+            k = (c["game"], c["ovkey"] & (multilog.MM_SPOT - 1))
+            if k not in self.spot_rows or (c["game"], c["name"]) in self.active_keys:
+                self.spot_rows[k] = c
         self.plan, self.regions = build_plan(
             self.table, self.is_active,
             (lambda g, n: self.junk.get((g, n), False)) if items else None)
@@ -2498,6 +2550,7 @@ class Tracker:
             }
             s["done_total"] = len(done)
             s["done_key_total"] = sum(1 for k in done if not self.junk.get(k, False))
+            s["traps"]["rom"] = self.traps_from_rom(done)
             s["can_filter"] = self.hay_spoiler
             s["tokens_junk"] = self.tokens_junk
             s["tokens_n"] = self.tokens_n
@@ -2531,9 +2584,7 @@ class Tracker:
             # see FEED_RETRACT_SECONDS: what appeared moments ago and is not
             # done any more was a transient poll, not progress
             now = time.time()
-            kept = [f for f in s["feed"]
-                    if (f["game"], f["check"]) in done
-                    or now - f["t"] > FEED_RETRACT_SECONDS]
+            kept = [f for f in s["feed"] if feed_holds(f, done, now)]
             s["feed"] = (feed + kept)[:FEED_MAX]
             s["pending_here"] = here
             s["uptime"] = int(time.time() - self._started)
@@ -2601,6 +2652,119 @@ class Tracker:
                   f"{de_tabla}'s. {que_toca}")
         self._rom_open = dentro
 
+    def traps_from_rom(self, done):
+        """The traps this world's done checks held: yours, and those sent off.
+
+        Exact in any kind of seed, from the ROM's placement and the save's
+        flags. What it cannot see is a trap a partner sent you, which is in no
+        check of yours: that is the log's (check_multilog). `in_seed` is only
+        there to say whether the seed has traps at all; the page does not show
+        it, since how many are left would tell what unopened checks hold.
+        """
+        mine = collections.Counter()
+        sent = collections.Counter()
+        for key, (kind, world) in self.trap_spots.items():
+            if key not in done:
+                continue
+            if world:
+                sent[(world, kind)] += 1
+            else:
+                mine[kind] += 1
+        return {
+            "in_seed": len(self.trap_spots),
+            "mine": dict(mine),
+            "sent": [{"world": w, "kind": k, "n": n} for (w, k), n in sorted(sent.items())],
+        }
+
+    def check_multilog(self):
+        """Follow the multiplayer client's log of this seed's session: traps
+        sent and received, and the partners' worlds (log_news).
+
+        Only for a multiworld, every MULTILOG_SECONDS. The ROM is read once,
+        and only after the client has some session folder for it to be
+        matched against (multilog.MultiLog); a single-player seed never gets
+        that far. Nothing here is fatal: no client, no session, an unreadable
+        file all leave `log` null, and the counts from the ROM still stand.
+        """
+        if self._multilog_off or not self.worlds or time.time() < self._multilog_at:
+            return
+        self._multilog_at = time.time() + MULTILOG_SECONDS
+        try:
+            if self.multilog is None:
+                raiz = multilog.sessions_dir()
+                if not raiz or not multilog.list_sessions(raiz):
+                    return
+                rom = self.table.get("rom")
+                try:
+                    with open(rom, "rb") as fh:
+                        datos = fh.read()
+                except (OSError, TypeError) as ex:
+                    print(f"[overlay] multiplayer log: cannot read the ROM to match a"
+                          f" session ({ex}); traps received and partners will not be shown")
+                    self._multilog_off = True
+                    return
+                self.multilog = multilog.MultiLog.from_rom(datos, self.world, raiz)
+                if self.multilog is None:
+                    print("[overlay] multiplayer log: this ROM's payloads or item names"
+                          " could not be read; traps received and partners will not be shown")
+                    self._multilog_off = True
+                    return
+            log = self.multilog.refresh()
+        except Exception as ex:
+            print(f"[overlay] multiplayer log: {type(ex).__name__}: {ex}")
+            self._multilog_off = True
+            return
+        with self.lock:
+            nueva = log is not None and self.state["traps"]["log"] is None
+            self.state["traps"]["log"] = log
+            if log is not None:
+                self.log_news(log["world"])
+        if nueva:
+            print(f"[overlay] multiplayer log: session {log['session']}, "
+                  f"{log['entries']} entries; world {log['world']}")
+
+    def where(self, game, key):
+        """(check name, scene) of the spot a log entry names, or None."""
+        c = self.spot_rows.get((game, key))
+        return (c["name"], c["scene"]) if c else None
+
+    def log_news(self, world):
+        """What the log adds since last time: partners, and arrivals for the feed.
+
+        Called with the lock held, after a refresh. The first read only sets
+        the baseline, like the first poll does for checks: a tracker started
+        mid-session would otherwise feed every item received so far.
+        """
+        entries = self.multilog.entries
+        if len(entries) == self._log_seen:
+            return
+        names = self.multilog.names
+        if self._log_seen is not None and len(entries) > self._log_seen:
+            now = time.time()
+            arrived = []
+            for e in multilog.arrivals(entries[self._log_seen:], world):
+                game, key = multilog.spot(e)
+                hit = self.where(game, key)
+                arrived.append({
+                    "check": hit[0] if hit else None, "game": game,
+                    "item": names.get(e["gi"]), "world": None,
+                    "from": e["from"], "from_name": e["name"] or None, "t": now,
+                })
+            # newest first, like the rest of the feed
+            self.state["feed"] = (arrived[::-1] + self.state["feed"])[:FEED_MAX]
+        self._log_seen = len(entries)
+        # Their checks counted against this seed's regions: every world of a
+        # seed has the same spots. A region this seed does not have (a Master
+        # Quest dungeon only theirs is) keeps its count with no total.
+        totals = {(g, sc): n for g, sc, n, _k in self.regions}
+        partners = multilog.partners(entries, world, names, self.where)
+        for p in partners:
+            for r in p["regions"]:
+                r["total"] = totals.get((r["game"], r["scene"]))
+            p["regions"].sort(key=lambda r: (-r["done"] / r["total"] if r["total"] else 0,
+                                             -r["done"], r["game"], r["scene"]))
+        self.state["partners"] = partners
+
     def rom_open_elsewhere(self):
         """The ROM the emulator has open when it is not the tables', else None.
 
@@ -2624,6 +2788,7 @@ class Tracker:
     def run(self, interval=POLL_SECONDS):
         while True:
             self.check_rom_open()
+            self.check_multilog()
             if self.link is None:
                 time.sleep(0.5)      # nothing to poll until the Lua connects
                 continue

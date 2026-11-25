@@ -104,6 +104,7 @@ read from the ROM.
 | `Scripts/tracker.lua` | the memory server that runs inside Project64-EM, over its Lua socket |
 | `Scripts/tracker-bizhawk.lua` | the same for BizHawk, over shared memory (`comm.mmf*`): no socket, no relaunch |
 | `mmflink.py` | the tracker's side of that shared memory, with the same `read`/`read_block` as the socket link |
+| `multilog.py` | the OoTMM multiplayer client's session log (`wal.bin`, read only): which session is this ROM's (its id sits once in each payload), the traps that crossed worlds, and the partners' checks and arrivals, named by the spot's override key (`ovkey` in `checks.json`); `OOTMM_CLIENT_DATA` points at a client started with `--data` |
 | `proclink.py` | the same `read`/`read_block` out of Project64's own process (RDRAM found by the boot globals at 0x300, word swap undone), no script; part of the default wait (`DIRECT_IN_AUTO` in `ootmm.py`), `--direct` waits on it alone |
 | `inventory.py` | both games' inventory map and the id table |
 | `mkchecks.py` | generates `checks.json` from `data/` and the ROM |

@@ -375,6 +375,12 @@ body.panel .notebox { display: none; }   /* a /p/ panel only lists */
 /* the director's mouse over a row: only there, never on stream */
 body:not(.panel) ul.pend li:hover, body:not(.panel) ul.feed li:hover { background: color-mix(in oklab, white 3%, transparent); }
 .more { color: var(--muted); font-size: 12px; padding-top: 8px; }
+/* A partner's world: one block each, headed by their progress bar. */
+.partner + .partner { border-top: 1px solid var(--hairline); margin-top: 10px; padding-top: 10px; }
+.partner .sub {
+  margin: 10px 0 6px; font-size: 10px; font-weight: 700; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--muted);
+}
 .empty { color: var(--muted); font-size: 13px; }
 
 /* A stacked column must not grow with what it holds: a grid of fixed cells is
@@ -560,6 +566,13 @@ body.chroma-green .card { background: var(--surface); }
           <ul class="feed" id="feed"></ul>
           <div class="empty" id="feed-empty">nothing new since startup</div>
         </div>
+      </div>
+      <!-- The partners' worlds in a multiworld, read from the log OoTMM's
+           multiplayer client keeps (v33). Hidden until it has something of
+           theirs, like the souls card. -->
+      <div class="card" data-panel="partner" id="partner-card" hidden>
+        <h2 id="partner-title">Partner</h2>
+        <div id="partner" class="scroll pane-third"></div>
       </div>
       <div class="card" data-panel="entrances">
         <h2 id="entr-title">Entrances</h2>
@@ -754,6 +767,8 @@ const PANELS_GAME = [
 // Souls (soul shuffle): listed only once the server has sent `souls`, which
 // it does with the feature switch on. Same shape as the two lists above.
 const PANELS_SOULS = [['souls', 'Souls']];
+// A multiworld partner's world: listed once the server sends `partners`.
+const PANELS_PARTNER = [['partner', "Partner's world"]];
 const PANELS_SOULS_GAME = [
   ['souls', 'oot', 'Souls · Ocarina of Time'],
   ['souls', 'mm',  "Souls · Majora's Mask"],
@@ -945,9 +960,11 @@ function renderUrls() {
   // but these links go to OBS and there the audience sees it
   if ($('warn-full')) $('warn-full').hidden = SPOILER !== 'full';
   const souls = !!(lastState && lastState.souls);
+  const partner = !!(lastState && (lastState.partners || []).length);
   $('urls').innerHTML =
     PANELS.map(([n, l]) => urlRow(l, n, null, false)).join('') +
     (souls ? PANELS_SOULS.map(([n, l]) => urlRow(l, n, null, false)).join('') : '') +
+    (partner ? PANELS_PARTNER.map(([n, l]) => urlRow(l, n, null, false)).join('') : '') +
     PANELS_GAME.map(([n, g, l], i) => urlRow(l, n, g, i === 0)).join('') +
     (souls ? PANELS_SOULS_GAME.map(([n, g, l]) => urlRow(l, n, g, false)).join('') : '');
 }
@@ -967,6 +984,7 @@ let lastState = null;
 // whether the URL list already knows about the souls panel: it is rebuilt
 // once when the first state with `souls` arrives
 let urlsHaveSouls = false;
+let urlsHavePartner = false;
 
 /* The selectors apply to the view you are looking at, not just to the links
    they generate. They used to call only renderUrls(), so you would switch to
@@ -1492,12 +1510,49 @@ function world(n) {
 
 function renderFeed(all) {
   const feed = all.filter(f => keepGame(f.game));
-  // with spoilers off the feed says you completed something, not what it was
-  return feed.map(f => showGot
-    ? `<li><span class="item">${esc(f.item || '?')}</span>${world(f.world)}
-           <span class="from">← ${esc(f.check)}</span></li>`
-    : `<li><span class="item">${esc(f.check)}</span></li>`
-  ).join('');
+  // with spoilers off the feed says you completed something, not what it was.
+  // An item a partner sent you (`from`, out of the multiplayer log) says who
+  // either way; its check is theirs, and may be one the tables cannot name.
+  return feed.map(f => {
+    const from = f.from ? ` <span class="world">from ${esc(f.from_name || 'world ' + f.from)}</span>` : '';
+    return showGot
+      ? `<li><span class="item">${esc(f.item || '?')}</span>${world(f.world)}${from}
+           ${f.check ? `<span class="from">← ${esc(f.check)}</span>` : ''}</li>`
+      : `<li><span class="item">${esc(f.check || '?')}</span>${from}</li>`;
+  }).join('');
+}
+
+/* A partner's world, from the multiplayer client's log: every check that hands
+   out an item is written there, their own items included, so what they have
+   done can be counted and named. `total` is this seed's count: every world of
+   a seed has the same checks, only what is in them differs. What they found
+   follows the spoiler switch like the feed does. */
+function renderPartner(list, me, total) {
+  return list.map(p => {
+    const regions = (p.regions || []).filter(r => keepGame(r.game));
+    const done = regions.reduce((a, r) => a + r.done, 0);
+    // no total (a region this seed lacks): the count alone, since an empty
+    // bar would read as nothing done
+    const bar = (n, t) => `<div class="num">${n}${t ? ` / ${t}` : ''}</div>${t ? `
+      <div class="meter${n >= t ? ' full' : ''}"><i class="${n ? 'some' : ''}" style="width:${pct(n, t).toFixed(1)}%"></i></div>` : ''}`;
+    const recent = (p.recent || []).filter(f => keepGame(f.game)).map(f => {
+      const dest = f.to == null ? '' : f.to === me ? ' <span class="world">for you</span>' : world(f.to);
+      return showGot
+        ? `<li><span class="item">${esc(f.item || '?')}</span>${dest}${
+            f.check ? ` <span class="from">← ${esc(f.check)}</span>` : ''}</li>`
+        : `<li><span class="item">${esc(f.check || '?')}</span>${dest}</li>`;
+    }).join('');
+    const rows = regions.map(r => `<div class="region row-${r.game}">
+      <div class="name" title="${esc(r.scene)}">${esc(pretty(r.scene))}</div>${bar(r.done, r.total)}</div>`).join('');
+    return `<div class="partner">
+      <div class="region row-${GAMEF || 'oot'}">
+        <div class="name">${esc(p.name || 'world ' + p.world)} <span class="world">world ${esc(String(p.world))}</span></div>${bar(done, total)}
+      </div>
+      ${recent ? `<div class="sub">Last found</div><ul class="feed">${recent}</ul>` : ''}
+      ${rows ? `<div class="sub">By region</div>${rows}` : ''}
+      ${p.unknown ? `<div class="more">${p.unknown} of their checks are not in this seed's tables</div>` : ''}
+    </div>`;
+  }).join('');
 }
 
 /* Souls (soul shuffle). There are ~215 of them and the ROM has one shared
@@ -1778,6 +1833,34 @@ async function tick() {
 
 /* Painting is separate from polling: the director-view selectors repaint with
    the last state received, without waiting for the next poll. */
+/* Traps, as figures for the summary. In a multiworld played through OoTMM's
+   client its log says both ways, partner by partner; without it, the ROM and
+   the save say what your own checks held -- yours, and those sent off -- but
+   never what a partner sent you, which is in no check of yours. Hovering a
+   figure gives the breakdown. */
+function trapStats(s) {
+  const tr = s.traps || {};
+  const total = rows => rows.reduce((a, r) => a + r.n, 0);
+  const desglose = rows => rows.map(r =>
+    `${r.name ? r.name + ' (world ' + r.world + ')' : 'world ' + r.world}: ${r.n} ${r.kind}`).join('\n');
+  const propias = mine => Object.entries(mine || {}).map(([k, n]) => ({ kind: k, n }));
+  const out = [];
+  if (tr.log) {
+    const sent = tr.log.sent || [], got = tr.log.received || [];
+    out.push({ label: 'traps sent', value: String(total(sent)), title: desglose(sent) });
+    out.push({ label: 'traps received', value: String(total(got)), title: desglose(got) });
+  } else if (tr.rom && tr.rom.in_seed) {
+    const mine = propias(tr.rom.mine);
+    if (s.multiworld) {
+      const sent = tr.rom.sent || [];
+      out.push({ label: 'traps sent', value: String(total(sent)), title: desglose(sent) });
+    }
+    out.push({ label: 'traps found', value: String(total(mine)),
+               title: mine.map(r => `${r.n} ${r.kind}`).join('\n') });
+  }
+  return out;
+}
+
 function render(s) {
   if (s.version) {
     /* On a multiworld the `world N` beside an item is somebody else's world,
@@ -1944,6 +2027,24 @@ function render(s) {
   }
   pintaSpoiler(s);
 
+  /* The partners' worlds (multiworld, from the multiplayer client's log). The
+     card appears once the server has something of theirs, like the souls one,
+     and before this emulator answers: their world does not wait for yours.
+     The total is this seed's, there from the start. */
+  const pa = s.partners || [];
+  const partnerCard = $('partner-card');
+  if (partnerCard) {
+    const show = pa.length > 0;
+    if (partnerCard.hidden === show) partnerCard.hidden = !show;
+    if (show) {
+      setText('partner-title', (pa.length === 1 ? `Partner · ${pa[0].name || 'world ' + pa[0].world}` : 'Partners')
+              + (GAMEF ? ` · ${GAME[GAMEF]}` : ''));
+      const total = GAMEF ? (s.totals || {})[GAMEF] : s.total;
+      setHTML('partner', renderPartner(pa, s.world, total));
+    }
+    if (show !== urlsHavePartner) { urlsHavePartner = show; renderUrls(); }
+  }
+
   if (!s.ready) { setText('status', 'waiting for data…'); return; }
 
   // with ?game= the percentage must be that game's, not the two together
@@ -1986,8 +2087,9 @@ function render(s) {
       else if (g === s.active) sc[at[x.label]] = x;
     }
   }
+  sc.push(...trapStats(s));
   setHTML('stats', sc.map(x =>
-    `<div class="stat"><div class="k">${esc(x.label)}</div><div class="v">${esc(x.value)}</div></div>`).join(''));
+    `<div class="stat"${x.title ? ` title="${esc(x.title)}"` : ''}><div class="k">${esc(x.label)}</div><div class="v">${esc(x.value)}</div></div>`).join(''));
 
   setHTML('regions', renderRegions(s.regions || [], s.regions_n));
   const itemsHTML = renderItems(s.items || {}, s);

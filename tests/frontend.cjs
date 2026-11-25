@@ -15,6 +15,55 @@ const ctx = vm.createContext({console, $: id => id === 'note-error' ? error : bo
 vm.runInContext('let notePosting = false;'+segment('function noteError(', 'function notePlace('),ctx);
 vm.runInContext(segment('async function postNote(', 'function renderNotes('),ctx);
 vm.runInContext(segment('function renderEntrances(', '/* The hints panel:'),ctx);
+vm.runInContext(segment('function trapStats(', 'function render(s)'),ctx);
+const tiles = s => JSON.parse(JSON.stringify(vm.runInContext('trapStats(st)', Object.assign(ctx, {st: s}))));
+const log = {sent:[{world:1,name:'A',kind:'Ice Trap',n:10}],
+             received:[{world:1,name:'A',kind:'Ice Trap',n:6},{world:3,name:null,kind:'Rupoor',n:1}], mine:{'Ice Trap':5}};
+const rom = {in_seed:4, mine:{'Ice Trap':2}, sent:[{world:2,kind:'Ice Trap',n:1}]};
+assert.deepEqual(tiles({multiworld:true, traps:{rom, log}}).map(t => [t.label, t.value]),
+                 [['traps sent','10'],['traps received','7']]);
+assert.equal(tiles({multiworld:true, traps:{rom, log}})[1].title, 'A (world 1): 6 Ice Trap\nworld 3: 1 Rupoor');
+assert.deepEqual(tiles({multiworld:true, traps:{rom, log:null}}).map(t => [t.label, t.value]),
+                 [['traps sent','1'],['traps found','2']]);
+assert.deepEqual(tiles({multiworld:false, traps:{rom, log:null}}).map(t => [t.label, t.value]),
+                 [['traps found','2']]);
+assert.deepEqual(tiles({multiworld:false, traps:{rom:{in_seed:0, mine:{}, sent:[]}, log:null}}), []);
+assert.deepEqual(tiles({}), []);
+vm.runInContext(segment('const SMALL_WORDS', 'function renderRegions('), ctx);
+vm.runInContext(segment('function pct(a, b)', '\n'), ctx);
+vm.runInContext(segment('function world(n) {', '/* Souls (soul shuffle). There are'), ctx);
+Object.assign(ctx, {showGot: true, GAMEF: null});
+const run = (expr, vars) => vm.runInContext(expr, Object.assign(ctx, vars));
+const fd = [{item:'Hookshot', check:"Mido's House", game:'oot', from:2, from_name:'KOKO'},
+            {item:'Ice Trap', check:null, game:'oot', from:3, from_name:null},
+            {item:'Bow', check:'Kokiri Sword Chest', game:'oot', world:2}];
+let html = run('renderFeed(fd)', {fd});
+assert.match(html, /Hookshot<\/span> <span class="world">from KOKO<\/span>\s*<span class="from">← Mido's House/);
+assert.match(html, /Ice Trap<\/span> <span class="world">from world 3<\/span>\s*<\/li>/);
+assert.match(html, /Bow<\/span> <span class="world">world 2<\/span>\s*<span class="from">← Kokiri Sword Chest/);
+ctx.showGot = false;
+html = run('renderFeed(fd)', {fd});
+assert.match(html, /Mido's House<\/span> <span class="world">from KOKO<\/span>/);
+assert.ok(!html.includes('Hookshot'));
+ctx.showGot = true;
+const pa = [{world:2, name:'KOKO', done:3, unknown:1,
+             regions:[{game:'oot', scene:'KOKIRI_FOREST', done:2, total:4}, {game:'mm', scene:'CLOCK_TOWN', done:1, total:null}],
+             recent:[{game:'oot', check:"Mido's House", item:'Hookshot', to:1}, {game:'mm', check:null, item:'Bow', to:null},
+                     {game:'oot', check:'Tree', item:'Rupoor', to:3}]}];
+html = run('renderPartner(pa, 1, 100)', {pa});
+assert.match(html, /KOKO <span class="world">world 2<\/span><\/div><div class="num">3 \/ 100</);
+assert.match(html, /Hookshot<\/span> <span class="world">for you<\/span> <span class="from">← Mido's House/);
+assert.match(html, /Bow<\/span><\/li>/);
+assert.match(html, /Rupoor<\/span> <span class="world">world 3<\/span>/);
+assert.match(html, /Kokiri Forest<\/div><div class="num">2 \/ 4</);
+assert.match(html, /Clock Town<\/div><div class="num">1<\/div><\/div>/);
+assert.equal((html.match(/class="meter/g) || []).length, 2);
+assert.match(html, /1 of their checks are not in this seed's tables/);
+ctx.keepGame = g => g === 'mm';
+html = run('renderPartner(pa, 1, 40)', {pa});
+assert.match(html, /<div class="num">1 \/ 40</);
+assert.ok(!html.includes('Hookshot') && !html.includes('Kokiri Forest'));
+ctx.keepGame = () => true;
 (async () => {
   ctx.fetch = async () => {throw new Error('offline')};
   await vm.runInContext('postNote(true)',ctx);
