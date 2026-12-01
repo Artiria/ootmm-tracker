@@ -7,12 +7,26 @@ the spoiler for. It does not have to: the generator writes the shuffled
 entrances into the ROM the same way it writes the item placement, because the
 game needs them to know where a door goes.
 
-    COMBO_VROM_ENTRANCES = 0xF0800000 (OoT build) / 0xF0900000 (MM build)
-    typedef struct { s32 key; s32 value; } Entrance;   -- entrance.c
-    ... terminated by key == -1; MASK_FOREIGN_ENTRANCE (0x80000000) on `value`
-    means "the other game's entrance"; only the entrances that CHANGE are
+    typedef struct { u32 key; u32 value; } Entrance;   -- entrance.c
+    ... terminated by key == 0xFFFFFFFF. Only the entrances that CHANGE are
     written (randomizer/entrances.ts), so a seed without entrance shuffle
-    carries just the OoT<->MM link.
+    carries just the OoT<->MM link, one row each way.
+
+It comes in two layouts:
+
+  * up to v33.0, one table per game: 0xF0800000 for OoT's entrances,
+    0xF0900000 for MM's. Keys are the game's own; MASK_FOREIGN_ENTRANCE
+    (0x80000000) on `value` means "the other game's entrance".
+  * after v33.0 (OoTMM master, 12 Nov 2026, "New single table system for
+    entrance overrides"), ONE table at 0xF0800000 for both, uncompressed and
+    sorted by key. Bit 31 now means "an MM entrance", on either side, and
+    0xF0900000 is gone.
+
+One rule reads the 0xF0800000 table in both: bit 31 of a side means MM. In
+v33.0's OoT table that is what it already said -- its keys never carry the
+bit, and a foreign value seen from OoT is an MM one. Only v33.0's MM table
+needs the old reading, and it is looked for only when the first table holds
+no MM key: in the single table the MM->OoT link is always there.
 
 `key` and `value` are entrance ids in each game's own numbering (OoT: the
 entrance table index; MM: scene << 9 | spawn << 4, plus OoTMM's own ids past
@@ -43,8 +57,11 @@ import rom as romlib
 
 DATA = pathlib.Path(paths.data_dir())
 
-VROM = {"oot": 0xF0800000, "mm": 0xF0900000}   # combo/defs.h
-FOREIGN = 0x80000000                          # MASK_FOREIGN_ENTRANCE
+VROM = 0xF0800000          # COMBO_VROM_ENTRANCES: OoT's table, or the single one
+VROM_MM_V33 = 0xF0900000   # MM's own table, up to v33.0
+MM = 0x80000000            # bit 31 of a side in the 0xF0800000 table: an MM entrance
+FOREIGN = 0x80000000       # MASK_FOREIGN_ENTRANCE: in MM's v33.0 table, an OoT value
+END = 0xFFFFFFFF
 
 _ROW = re.compile(r"^([A-Z0-9_]+):\s*\{(.*)\}\s*$", re.M)
 
@@ -87,24 +104,40 @@ def _split(s):
     return (vals + ["", ""])[:2]
 
 
-def read_overrides(rom_bytes):
-    """[(game, key, value, value_game)] from both tables, in ROM order."""
+def _pairs(blob):
+    """The (key, value) rows of one table, up to its terminator."""
     out = []
-    for game, vrom in VROM.items():
-        try:
-            blob = romlib.read_extra_vrom(rom_bytes, vrom)
-        except (KeyError, ValueError, IndexError, struct.error):
-            continue
-        for i in range(len(blob) // 8):
-            k, v = struct.unpack_from(">II", blob, i * 8)
-            if k == 0xFFFFFFFF:
-                break
-            vg = game
-            if v & FOREIGN:
-                vg = "mm" if game == "oot" else "oot"
-                v &= ~FOREIGN
-            out.append((game, k & ~FOREIGN, v, vg))
+    for i in range(len(blob) // 8):
+        k, v = struct.unpack_from(">II", blob, i * 8)
+        if k == END:
+            break
+        out.append((k, v))
     return out
+
+
+def _table(rom_bytes, vrom):
+    try:
+        return romlib.read_extra_vrom(rom_bytes, vrom)
+    except (KeyError, ValueError, IndexError, struct.error):
+        return None
+
+
+def parse_tables(main, mm_v33=None):
+    """[(game, key, value, value_game)] out of the raw tables (see the module
+    docstring): `main` is the one at 0xF0800000, `mm_v33` the one at
+    0xF0900000, None where the ROM has none."""
+    out = []
+    for k, v in _pairs(main or b""):
+        out.append(("mm" if k & MM else "oot", k & ~MM, v & ~MM, "mm" if v & MM else "oot"))
+    if mm_v33 and not any(g == "mm" for g, _, _, _ in out):
+        for k, v in _pairs(mm_v33):
+            out.append(("mm", k, v & ~FOREIGN, "oot" if v & FOREIGN else "mm"))
+    return out
+
+
+def read_overrides(rom_bytes):
+    """[(game, key, value, value_game)] from the ROM, in table order."""
+    return parse_tables(_table(rom_bytes, VROM), _table(rom_bytes, VROM_MM_V33))
 
 
 def resolve(rom_bytes, defs=None):

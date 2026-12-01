@@ -111,7 +111,7 @@ read from the ROM.
 | `xflags.py` | v33 actor/sibling dictionary, decoded from the ROM into shared bit IDs |
 | `payload.py` | where OoTMM's own globals live (`gSharedCustomSave`, the other game's save buffer, the layout inside), read from the payload's MIPS code |
 | `souls.py` | the soul shuffle's catalogue and bitmaps, read from the ROM |
-| `entrances.py` | the seed's shuffled entrances, read from the ROM (`COMBO_VROM_ENTRANCES`) and labelled with `data/entrances.yml` |
+| `entrances.py` | the seed's shuffled entrances, read from the ROM (`COMBO_VROM_ENTRANCES`: one table per game up to v33.0, one for both after it, told apart by the rows themselves) and labelled with `data/entrances.yml` |
 | `dataupdate.py` | downloads OoTMM's `data/` at a tag and adopts it only if it explains your ROM better — `ootmm.py data` |
 | `mkicons.py` | extracts the icons from the ROM |
 | `discover.py` | finds the ROM and spoiler (out of the `.zip` the emulator opened, if that is what it opened), regenerates whatever is stale |

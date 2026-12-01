@@ -4,7 +4,7 @@ from pathlib import Path
 
 # Bump when generator logic changes the meaning of a cached table, even if
 # the ROM and its data files stay identical.
-CHECKS_REVISION = 2
+CHECKS_REVISION = 3   # 3: entrances read from OoTMM's single table too
 
 
 def rom_digest(data):
